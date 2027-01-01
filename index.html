@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Dünya Gezgini</title>
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Widgets/widgets.css">
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Cesium.js"></script>
+<style>
+html,body,#map{margin:0;height:100%;overflow:hidden;background:#06121f;font-family:system-ui,sans-serif;color:#fff}
+#fx{position:fixed;inset:0;pointer-events:none;width:100%;height:100%}
+.bar{position:fixed;left:8px;right:8px;top:calc(8px + env(safe-area-inset-top));display:flex;gap:6px}
+input{flex:1;min-width:0;padding:12px;border:0;border-radius:8px;font-size:16px}
+button{border:0;border-radius:8px;padding:12px;background:#0b2a44d9;color:#fff;font-size:16px;touch-action:none;user-select:none}
+#info{position:fixed;left:8px;top:calc(64px + env(safe-area-inset-top));background:#0009;padding:8px 10px;border-radius:8px;font-size:14px;max-width:80%}
+.pad{position:fixed;bottom:calc(40px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(3,56px);gap:6px}
+.pad button{height:56px}
+#setup{position:fixed;inset:0;background:#06121f;display:flex;flex-direction:column;justify-content:center;gap:12px;padding:24px;z-index:5}
+#setup input{flex:none}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<canvas id="fx"></canvas>
+<div class="bar">
+  <input id="q" placeholder="Yer adı veya 41.025, 28.974">
+  <button id="go">Git</button>
+  <button id="snd">🔇</button>
+</div>
+<div id="info">Bir yer ara</div>
+<div class="pad" style="left:8px">
+  <span></span><button data-m="f">▲</button><span></span>
+  <button data-m="l">◀</button><button data-m="b">▼</button><button data-m="r">▶</button>
+</div>
+<div class="pad" style="right:8px;grid-template-columns:repeat(2,56px)">
+  <button data-m="u">⤒</button><button data-m="d">⤓</button>
+  <button data-m="tl">↺</button><button data-m="tr">↻</button>
+  <button data-m="lu">👆</button><button data-m="ld">👇</button>
+</div>
+<div id="setup">
+  <h2>Dünya Gezgini</h2>
+  <p>Google Maps API anahtarını gir (Map Tiles API ve Geocoding API açık olmalı). Anahtar bu dosyaya kaydedilmez.</p>
+  <input id="key" type="password" placeholder="API anahtarı">
+  <button id="start">Başla</button>
+  <p id="err"></p>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let viewer, key, rain = 0, snow = 0, wind = 0, audio, gain, soundOn = false;
+
+$('start').onclick = async () => {
+  key = $('key').value.trim();
+  if (!key) return;
+  $('err').textContent = 'Yükleniyor…';
+  try {
+    if (!viewer) viewer = new Cesium.Viewer('map', {
+      globe: false, baseLayer: false, baseLayerPicker: false, geocoder: false, timeline: false,
+      animation: false, homeButton: false, sceneModePicker: false, navigationHelpButton: false,
+      fullscreenButton: false, infoBox: false, selectionIndicator: false
+    });
+    const tiles = await Cesium.Cesium3DTileset.fromUrl(
+      'https://tile.googleapis.com/v1/3dtiles/root.json?key=' + encodeURIComponent(key),
+      { showCreditsOnScreen: true });
+    viewer.scene.primitives.add(tiles);
+    viewer.clock.onTick.addEventListener(move);
+    $('setup').style.display = 'none';
+    visit(41.0256, 28.9742, 'İstanbul, Galata');
+  } catch (e) {
+    $('err').textContent = 'Harita açılamadı. Anahtarı, faturalandırmayı ve internet bağlantını kontrol et.';
+  }
+};
+
+async function search() {
+  const text = $('q').value.trim();
+  if (!text) return;
+  const c = text.match(/^(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)$/);
+  if (c && Math.abs(c[1]) <= 90 && Math.abs(c[2]) <= 180) return visit(+c[1], +c[2], text);
+  try {
+    const r = await (await fetch('https://maps.googleapis.com/maps/api/geocode/json?language=tr&address=' +
+      encodeURIComponent(text) + '&key=' + encodeURIComponent(key))).json();
+    if (r.status !== 'OK') throw 0;
+    const p = r.results[0].geometry.location;
+    visit(p.lat, p.lng, r.results[0].formatted_address);
+  } catch (e) {
+    $('info').textContent = 'Yer bulunamadı. Koordinat yazmayı dene.';
+  }
+}
+$('go').onclick = search;
+$('q').onkeydown = e => { if (e.key === 'Enter') { search(); e.target.blur(); } };
+
+let request = 0;
+async function visit(lat, lon, name) {
+  const id = ++request;
+  let w = null;
+  try {
+    w = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,is_day,rain,showers,snowfall,cloud_cover,wind_speed_10m,weather_code`)).json();
+  } catch (e) {}
+  if (id !== request) return;
+  viewer.camera.flyTo({
+    destination: Cesium.Cartesian3.fromDegrees(lon, lat - 0.005, (w?.elevation || 0) + 450),
+    orientation: { heading: 0, pitch: Cesium.Math.toRadians(-35), roll: 0 }
+  });
+  const c = w?.current;
+  if (!c) { rain = snow = wind = 0; $('map').style.filter = ''; $('info').textContent = name + ' (hava durumu alınamadı)'; return; }
+  rain = c.rain + c.showers > 0 || (c.weather_code >= 51 && c.weather_code <= 67) ? 1 : 0;
+  snow = c.snowfall > 0 ? 1 : 0;
+  wind = c.wind_speed_10m;
+  const fog = c.weather_code === 45 || c.weather_code === 48;
+  $('map').style.filter = `brightness(${c.is_day ? 1 - c.cloud_cover / 400 : 0.35}) saturate(${1 - c.cloud_cover / 250}) blur(${fog ? 1.5 : 0}px)`;
+  $('info').textContent = `${name}: ${c.temperature_2m} °C, bulut %${c.cloud_cover}, rüzgâr ${wind} km/sa (hava: Open-Meteo)`;
+  volume();
+}
+
+const held = new Set();
+document.querySelectorAll('[data-m]').forEach(b => {
+  b.onpointerdown = e => { b.setPointerCapture(e.pointerId); held.add(b.dataset.m); };
+  b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => held.delete(b.dataset.m);
+});
+let last = performance.now();
+function move() {
+  const now = performance.now(), dt = Math.min((now - last) / 1000, 0.1);
+  last = now;
+  if (!held.size) return;
+  const cam = viewer.camera, step = 80 * dt, turn = 0.8 * dt;
+  const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(cam.position);
+  // İleri hareket yere paralel kalsın
+  const fwd = Cesium.Cartesian3.cross(up, cam.right, new Cesium.Cartesian3());
+  Cesium.Cartesian3.normalize(fwd, fwd);
+  if (held.has('f')) cam.move(fwd, step);
+  if (held.has('b')) cam.move(fwd, -step);
+  if (held.has('l')) cam.moveLeft(step);
+  if (held.has('r')) cam.moveRight(step);
+  if (held.has('u')) cam.move(up, step);
+  if (held.has('d')) cam.move(up, -step);
+  if (held.has('tl')) cam.look(up, turn);
+  if (held.has('tr')) cam.look(up, -turn);
+  if (held.has('lu')) cam.lookUp(turn);
+  if (held.has('ld')) cam.lookDown(turn);
+}
+
+// Yağmur ve kar
+const cv = $('fx'), g = cv.getContext('2d');
+const drops = Array.from({ length: 220 }, () => [Math.random(), Math.random()]);
+(function draw() {
+  requestAnimationFrame(draw);
+  if (cv.width !== innerWidth) { cv.width = innerWidth; cv.height = innerHeight; }
+  g.clearRect(0, 0, cv.width, cv.height);
+  if (!rain && !snow) return;
+  g.strokeStyle = '#cfe4ff99'; g.fillStyle = '#fffc';
+  for (const d of drops) {
+    d[1] = (d[1] + (snow ? 0.003 : 0.025)) % 1;
+    const x = d[0] * cv.width, y = d[1] * cv.height;
+    if (snow) { g.beginPath(); g.arc(x, y, 2, 0, 7); g.fill(); }
+    else { g.beginPath(); g.moveTo(x, y); g.lineTo(x - 2, y + 14); g.stroke(); }
+  }
+})();
+
+// Geçici, sentezlenmiş rüzgâr ve yağmur sesi
+function volume() {
+  if (gain) gain.gain.value = soundOn ? Math.min(0.03 + wind / 300 + rain * 0.15, 0.3) : 0;
+}
+$('snd').onclick = () => {
+  if (!audio) {
+    audio = new AudioContext();
+    const buf = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate);
+    buf.getChannelData(0).forEach((_, i, a) => a[i] = Math.random() * 2 - 1);
+    const src = audio.createBufferSource(), low = audio.createBiquadFilter();
+    src.buffer = buf; src.loop = true; low.frequency.value = 1200;
+    gain = audio.createGain();
+    src.connect(low).connect(gain).connect(audio.destination);
+    src.start();
+  }
+  soundOn = !soundOn;
+  $('snd').textContent = soundOn ? '🔊' : '🔇';
+  volume();
+};
+</script>
+</body>
+</html>
